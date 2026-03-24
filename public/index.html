@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Форум</title>
+<script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
+<script src="/socket.io/socket.io.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,sans-serif;background:#f0f2f5;height:100vh;display:flex;flex-direction:column}
+#login-screen{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;gap:20px}
+#login-screen h1{font-size:24px;color:#1a1f2e}
+#login-screen p{color:#888;font-size:14px}
+#app{display:none;flex-direction:column;height:100vh}
+.header{background:#1a1f2e;color:#fff;padding:14px 20px;display:flex;align-items:center;justify-content:space-between}
+.header-title{font-size:16px;font-weight:500}
+.header-user{font-size:13px;color:rgba(255,255,255,0.6);display:flex;align-items:center;gap:10px}
+.logout{font-size:12px;color:rgba(255,255,255,0.4);cursor:pointer;padding:4px 8px;border:0.5px solid rgba(255,255,255,0.2);border-radius:6px}
+.sidebar-strip{background:#fff;border-bottom:0.5px solid #e8eaed;padding:10px 20px;display:flex;gap:8px;overflow-x:auto}
+.room{padding:6px 14px;border-radius:20px;font-size:13px;cursor:pointer;border:0.5px solid #dde0e6;color:#555;white-space:nowrap}
+.room.active{background:#1a1f2e;color:#fff;border-color:#1a1f2e}
+.messages{flex:1;overflow-y:auto;padding:16px 20px;display:flex;flex-direction:column;gap:12px}
+.msg{display:flex;gap:10px;animation:fadein 0.2s ease}
+@keyframes fadein{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.avatar{width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:500;flex-shrink:0;background:#2CA5E0;color:#fff}
+.msg-body{}
+.msg-top{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.msg-name{font-size:13px;font-weight:500;color:#1a1f2e}
+.msg-time{font-size:11px;color:#aaa}
+.src{font-size:10px;padding:2px 6px;border-radius:4px;font-weight:500}
+.src-messenger{background:#e8f5ff;color:#1a7ab5}
+.src-web{background:#edf7ed;color:#2d7a2d}
+.msg-text{font-size:14px;color:#2d3142;line-height:1.55}
+.composer{background:#fff;border-top:0.5px solid #e8eaed;padding:12px 20px;display:flex;gap:10px}
+.composer input{flex:1;padding:10px 14px;border:0.5px solid #dde0e6;border-radius:10px;font-size:14px;outline:none;font-family:inherit}
+.composer input:focus{border-color:#2CA5E0}
+.composer button{background:#1a1f2e;color:#fff;border:none;border-radius:10px;padding:10px 20px;font-size:14px;cursor:pointer;font-family:inherit}
+.composer button:hover{background:#2a3040}
+.empty{text-align:center;color:#bbb;font-size:14px;margin-top:40px}
+</style>
+</head>
+<body>
+
+<div id="login-screen">
+  <h1>Форум сообщества</h1>
+  <p>Войдите через мессенджер — доступ только для участников группы</p>
+  <div id="tg-login-btn"></div>
+</div>
+
+<div id="app">
+  <div class="header">
+    <div class="header-title">Форум сообщества</div>
+    <div class="header-user">
+      <span id="user-name"></span>
+      <span class="logout" onclick="logout()">Выйти</span>
+    </div>
+  </div>
+  <div class="sidebar-strip">
+    <div class="room active">Основная беседа</div>
+    <div class="room">Объявления</div>
+    <div class="room">Вопросы</div>
+    <div class="room">Документы</div>
+  </div>
+  <div class="messages" id="messages">
+    <div class="empty">Загрузка сообщений...</div>
+  </div>
+  <div class="composer">
+    <input type="text" id="msg-input" placeholder="Написать сообщение..." onkeydown="if(event.key==='Enter')sendMsg()">
+    <button onclick="sendMsg()">Отправить</button>
+  </div>
+</div>
+
+<script>
+const socket = io();
+let currentUser = null;
+
+function onTelegramAuth(user) {
+  axios.post('/auth/telegram', user).then(r => {
+    currentUser = r.data.user;
+    localStorage.setItem('forum_user', JSON.stringify(currentUser));
+    showApp();
+  }).catch(e => {
+    alert(e.response?.data?.error || 'Нет доступа — вы не участник группы');
+  });
+}
+
+function showApp() {
+  document.getElementById('login-screen').style.display = 'none';
+  document.getElementById('app').style.display = 'flex';
+  document.getElementById('user-name').textContent = '@' + (currentUser.username || currentUser.first_name);
+  loadMessages();
+}
+
+function logout() {
+  localStorage.removeItem('forum_user');
+  location.reload();
+}
+
+function loadMessages() {
+  axios.get('/api/messages').then(r => {
+    const el = document.getElementById('messages');
+    el.innerHTML = '';
+    if (!r.data.length) { el.innerHTML = '<div class="empty">Сообщений пока нет</div>'; return; }
+    r.data.forEach(m => addMessage(m));
+    el.scrollTop = el.scrollHeight;
+  });
+}
+
+function addMessage(m) {
+  const el = document.getElementById('messages');
+  const emptyEl = el.querySelector('.empty');
+  if (emptyEl) emptyEl.remove();
+  const time = new Date(m.created_at).toLocaleTimeString('ru', {hour:'2-digit',minute:'2-digit'});
+  const initials = (m.username || '?').slice(0,2).toUpperCase();
+  const srcClass = m.source === 'messenger' ? 'src-messenger' : 'src-web';
+  const srcLabel = m.source === 'messenger' ? 'Мессенджер' : 'Сайт';
+  const div = document.createElement('div');
+  div.className = 'msg';
+  div.innerHTML = `
+    <div class="avatar">${initials}</div>
+    <div class="msg-body">
+      <div class="msg-top">
+        <span class="msg-name">${m.username || 'Участник'}</span>
+        <span class="msg-time">${time}</span>
+        <span class="src ${srcClass}">${srcLabel}</span>
+      </div>
+      <div class="msg-text">${m.text}</div>
+    </div>`;
+  el.appendChild(div);
+  el.scrollTop = el.scrollHeight;
+}
+
+function sendMsg() {
+  const input = document.getElementById('msg-input');
+  const text = input.value.trim();
+  if (!text || !currentUser) return;
+  socket.emit('send_message', { user: currentUser, text });
+  input.value = '';
+}
+
+socket.on('message', addMessage);
+
+const saved = localStorage.getItem('forum_user');
+if (saved) { currentUser = JSON.parse(saved); showApp(); }
+
+window.onload = function() {
+  const script = document.createElement('script');
+  script.src = 'https://telegram.org/js/telegram-widget.js?22';
+  script.setAttribute('data-telegram-login', 'cpiaya1arendod_bot');
+  script.setAttribute('data-size', 'large');
+  script.setAttribute('data-onauth', 'onTelegramAuth(user)');
+  script.setAttribute('data-request-access', 'write');
+  script.async = true;
+  document.getElementById('tg-login-btn').appendChild(script);
+};
+</script>
+</body>
+</html>
